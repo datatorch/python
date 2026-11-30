@@ -11,6 +11,7 @@ from .directory import runner_directory
 
 from gql.client import AsyncClientSession
 from datatorch.runner.pipelines.step import Step
+from datatorch.utils.aio import wait_within
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,10 @@ class RunnerDaemon(object):
         cancelled: a websocket blip is not a reason to kill a four-hour
         step. Idempotent."""
         self.api.detach()
+        if self.system_stats is not None:
+            # Belt and braces with the cancel below: the monitor's loop
+            # also ends on its own flag (see `AgentSystemStats.stop`).
+            self.system_stats.stop()
         for task in self._service_tasks:
             if not task.done():
                 task.cancel()
@@ -344,12 +349,12 @@ class RunnerDaemon(object):
                 await self.api.wait_connected(timeout=remaining)
                 continue
             try:
+                # `wait_within`, not `asyncio.wait_for`: a stop that lands as
+                # the call returns must still stop this step's task.
                 if not logs_sent:
-                    await asyncio.wait_for(
-                        step.upload_logs(), REPORT_CALL_TIMEOUT_SECONDS
-                    )
+                    await wait_within(step.upload_logs(), REPORT_CALL_TIMEOUT_SECONDS)
                     logs_sent = True
-                accepted = await asyncio.wait_for(send(), REPORT_CALL_TIMEOUT_SECONDS)
+                accepted = await wait_within(send(), REPORT_CALL_TIMEOUT_SECONDS)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

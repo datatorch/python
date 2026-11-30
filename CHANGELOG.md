@@ -3,6 +3,37 @@
 Notable changes to the `datatorch` python package (CLI, SDK and the runner
 daemon). Versions are the tags on this repository and the releases on PyPI.
 
+## 0.8.5 (2026-11-29)
+
+### Fixed
+
+- Runner: one monitoring loop per connection. When the websocket dropped
+  while a metric report was in flight, the old connection's monitoring
+  loop survived the reconnect and kept reporting beside the new one, so
+  each such drop added one more report a minute: on 2026-11-27 the prod
+  runner, fifteen days after its last restart, was running 19 loops. The
+  cause is `asyncio.wait_for` before Python 3.12, which drops a cancel
+  that arrives in the same event-loop tick as the awaited call's own
+  result or error. The runner's timed API calls (metric and local-action
+  reports, a finished step's logs and result, the wait for a connection)
+  now go through `datatorch.utils.aio.wait_within`, which always
+  re-raises the cancel, and the monitor has a stop flag that the daemon
+  sets on disconnect, so its loop ends even where a cancel is lost. A
+  running runner is cleared of old loops by restarting it on this
+  version.
+
+### Changed
+
+- `datatorch pull`: a person who is not part of a project needs a
+  verified email to pull its dataset, the same rule as the Download
+  button on the web. The server refuses each file otherwise. The CLI asks
+  before it lists anything, has the verification link sent to the address
+  on the account, and says what to do. At a terminal it waits up to ten
+  minutes for the link to be opened and then carries on by itself. In a
+  script it stops with the message and a non-zero exit. The project's
+  owner and members are never asked, and neither is a runner. Against a
+  server older than this rule the pull runs as before.
+
 ## 0.8.4 (2026-11-12)
 
 ### Fixed

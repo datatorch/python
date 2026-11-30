@@ -111,9 +111,46 @@ ANNOTATION_FILENAMES = {
 
 ANNOTATIONS_BUILD_TIMEOUT = 600  # seconds
 
+# The verified-email gate on dataset downloads (server, November 2026): a
+# person who is not part of a project verifies their email before taking
+# its data. The server refuses each file with this code; asking up front
+# says so before anything is listed, and has the link sent.
+VERIFY_REQUIRED_QUERY = """
+query PullVerificationRequired($projectId: ID!) {
+  downloadVerificationRequired(projectId: $projectId)
+}
+"""
+
+SEND_VERIFICATION_MUTATION = """
+mutation PullSendVerification($projectId: ID!) {
+  sendDownloadVerificationEmail(projectId: $projectId)
+}
+"""
+
+EMAIL_NOT_VERIFIED = "EMAIL_NOT_VERIFIED"
+VERIFY_POLL_SECONDS = 5
+
+VERIFY_HEADLINE = "Verify your email to download this dataset."
+VERIFY_SENT = "We sent a link to the address on your account."
+VERIFY_NOT_SENT = (
+    "We could not send the link just now. Open the one from when you signed "
+    "up, or ask for a new one from the dataset's Download button on the web."
+)
+VERIFY_RETRY = "Open it, then run this command again."
+
 
 class PullError(Exception):
     """User-facing pull failure (bad input, auth, server error)."""
+
+
+class PullVerificationRequired(PullError):
+    """The account's email is not verified, and this download asks for it."""
+
+
+def verification_message(sent: bool) -> str:
+    if sent:
+        return f"{VERIFY_HEADLINE} {VERIFY_SENT} {VERIFY_RETRY}"
+    return f"{VERIFY_HEADLINE} {VERIFY_NOT_SENT} Then run this command again."
 
 
 @dataclass
@@ -183,11 +220,38 @@ class _PullSession:
         body = r.json()
         errors = body.get("errors")
         if errors:
+            if any(
+                (e.get("extensions") or {}).get("code") == EMAIL_NOT_VERIFIED
+                for e in errors
+            ):
+                raise PullVerificationRequired(verification_message(True))
             message = "; ".join(e.get("message", "unknown error") for e in errors)
             if _AUTH_ERROR_RE.search(message):
                 raise PullError(self._auth_hint(message))
             raise PullError(message)
         return body.get("data") or {}
+
+    def ask(self, query: str, variables: dict) -> Optional[dict]:
+        """
+        A question the pull can go on without: None on any failure. A server
+        older than the question answers HTTP 400 (unknown field), and the
+        pull then runs as it always did.
+        """
+        try:
+            r = self.session.post(
+                self.graphql_url,
+                json={"query": query, "variables": variables},
+                headers=self.headers,
+                timeout=30,
+            )
+            if r.status_code >= 400:
+                return None
+            body = r.json()
+        except (requests.RequestException, ValueError):
+            return None
+        if not isinstance(body, dict) or body.get("errors"):
+            return None
+        return body.get("data") or None
 
     def _auth_hint(self, message: str) -> str:
         hint = (
@@ -215,6 +279,50 @@ def _resolve_project(api: _PullSession, owner: str, slug: str) -> dict:
 
 def _none_safe(value: Optional[dict]) -> dict:
     return value or {}
+
+
+def _verification_required(api: _PullSession, project_id: str) -> bool:
+    data = api.ask(VERIFY_REQUIRED_QUERY, {"projectId": project_id})
+    return bool((data or {}).get("downloadVerificationRequired"))
+
+
+def _ensure_verified(
+    api: _PullSession,
+    project_id: str,
+    wait_seconds: int = 0,
+    on_waiting: Optional[Callable[[bool], None]] = None,
+    on_verified: Optional[Callable[[], None]] = None,
+) -> None:
+    """
+    Stop here when the server asks for a verified email before this
+    download. Has the link sent (the server does not send a second one
+    within ten minutes of the last), then either waits for the person to
+    open it (`wait_seconds`, for someone at a terminal) or raises.
+    """
+    if not _verification_required(api, project_id):
+        return
+    data = api.ask(SEND_VERIFICATION_MUTATION, {"projectId": project_id})
+    sent = bool((data or {}).get("sendDownloadVerificationEmail"))
+
+    if wait_seconds > 0:
+        if on_waiting:
+            on_waiting(sent)
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline:
+            time.sleep(VERIFY_POLL_SECONDS)
+            if not _verification_required(api, project_id):
+                if on_verified:
+                    on_verified()
+                return
+    raise PullVerificationRequired(verification_message(sent))
+
+
+def _refused_for_verification(response) -> bool:
+    """True when the file route refused with the verified-email code."""
+    try:
+        return (response.json() or {}).get("code") == EMAIL_NOT_VERIFIED
+    except ValueError:
+        return False
 
 
 def _select_datasets(project: dict, dataset_name: Optional[str]) -> list:
@@ -401,6 +509,8 @@ def _download_one(
                     return "missing"
                 if r.status_code in (401, 403):
                     abort.set()
+                    if r.status_code == 403 and _refused_for_verification(r):
+                        raise PullVerificationRequired(verification_message(True))
                     if api.anonymous:
                         raise PullError(
                             "Downloading files requires a DataTorch account. "
@@ -507,6 +617,9 @@ def pull_project(
     annotations: Optional[str] = None,
     on_start: Optional[Callable[[str, int], None]] = None,
     on_file_done: Optional[Callable[[str], None]] = None,
+    verify_wait_seconds: int = 0,
+    on_verify_waiting: Optional[Callable[[bool], None]] = None,
+    on_verified: Optional[Callable[[], None]] = None,
 ) -> dict:
     """
     Download a project's dataset files. Returns a tally dict:
@@ -514,9 +627,17 @@ def pull_project(
 
     on_start(dataset_name, file_count) fires per dataset before downloads;
     on_file_done(outcome) fires per completed file (any outcome).
+
+    When the server asks for a verified email first, the link is sent and
+    PullVerificationRequired is raised, unless verify_wait_seconds says to
+    wait for the person to open it: on_verify_waiting(sent) fires once
+    before the wait, on_verified() when it ends well.
     """
     api = _PullSession(api_url, api_key, workers)
     project = _resolve_project(api, owner, slug)
+    _ensure_verified(
+        api, project["id"], verify_wait_seconds, on_verify_waiting, on_verified
+    )
     out_dir = out or f"./{project.get('slug') or slug}"
 
     datasets = _select_datasets(project, dataset)

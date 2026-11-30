@@ -8,6 +8,7 @@ import json
 from psutil._common import scpufreq
 from datetime import datetime, timezone
 from datatorch.utils.package import get_version
+from datatorch.utils.aio import wait_within
 from datatorch.runner.directory import runner_directory
 from collections import namedtuple
 
@@ -82,6 +83,19 @@ class AgentSystemStats(object):
         self.sample = 0
         self.report_failures = 0
         self.local_actions_digest = None
+        self.stopped = False
+
+    def stop(self) -> None:
+        """This monitor's connection is over: its loop ends at the next
+        check and sends nothing more.
+
+        The daemon also cancels the task; the flag is what ends the loop
+        when that cancel does not come through. One monitor serves one
+        connection, so a monitor that outlives its connection reports
+        beside the next one's: before 0.8.5 a websocket that dropped under
+        a metric report in flight left the old loop running (see
+        `datatorch.utils.aio.wait_within`), and each such drop added one."""
+        self.stopped = True
 
     async def start(self):
         try:
@@ -92,6 +106,7 @@ class AgentSystemStats(object):
 
             logger.info("Starting system monitoring task.")
             await self._task_monitoring()
+            logger.info("Exiting system monitoring task.")
         except asyncio.CancelledError:
             logger.info("Exiting system monitoring task.")
 
@@ -99,11 +114,13 @@ class AgentSystemStats(object):
         logger.debug(f"Sampling system stats every {self.sample_rate} seconds.")
         psutil.cpu_percent()
 
-        while True:
+        while not self.stopped:
             self.sample += 1
             stats = self.stats()
             if self.sample != 1:
                 await self._report(stats)
+                if self.stopped:
+                    break
                 # A folder dropped into actions/local shows up in the
                 # editor within a minute, no restart needed.
                 await self._report_local_actions()
@@ -124,7 +141,7 @@ class AgentSystemStats(object):
         if digest == self.local_actions_digest:
             return
         try:
-            await asyncio.wait_for(
+            await wait_within(
                 self.agent.api.report_local_actions(actions),
                 timeout=self.REPORT_TIMEOUT,
             )
@@ -138,13 +155,17 @@ class AgentSystemStats(object):
     async def _report(self, stats):
         """Sends one metric report; repeated failures force a reconnect."""
         try:
-            await asyncio.wait_for(
+            await wait_within(
                 self.agent.api.metrics(stats), timeout=self.REPORT_TIMEOUT
             )
             self.report_failures = 0
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            if self.stopped:
+                # The connection this monitor served is already gone; its
+                # last report failing says nothing about the next one.
+                return
             self.report_failures += 1
             logger.warning(
                 f"Metric report failed ({self.report_failures}/{self.MAX_REPORT_FAILURES}): {e}"

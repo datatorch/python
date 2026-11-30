@@ -1,6 +1,7 @@
 from typing import AsyncGenerator, List, Optional, cast
 from gql import gql
 from .directory import runner_directory
+from datatorch.utils.aio import wait_within
 from gql.client import AsyncClientSession
 from gql.transport.exceptions import TransportError, TransportQueryError
 from websockets.exceptions import ConnectionClosed
@@ -137,7 +138,7 @@ class AgentApiClient(object):
     async def wait_connected(self, timeout: Optional[float] = None) -> bool:
         """Waits until a session is attached. False when `timeout` ran out."""
         try:
-            await asyncio.wait_for(self._connected.wait(), timeout)
+            await wait_within(self._connected.wait(), timeout)
             return True
         except asyncio.TimeoutError:
             return False

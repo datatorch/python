@@ -1,9 +1,21 @@
+import sys
+
 import click
 from tqdm import tqdm
 
 from datatorch.core import BASE_URL_API, user_settings
 from datatorch.utils.url import normalize_api_url
-from datatorch.api.pull import PullError, pull_project
+from datatorch.api.pull import (
+    VERIFY_HEADLINE,
+    VERIFY_NOT_SENT,
+    VERIFY_SENT,
+    PullError,
+    pull_project,
+)
+
+# How long a pull at a terminal waits for the person to open the
+# verification link before it gives up (a script never waits).
+VERIFY_WAIT_SECONDS = 600
 
 
 @click.command(help="Download a project's dataset files (requires login).")
@@ -49,7 +61,9 @@ def pull(path, dataset, version_name, out, workers, force, annotations_format, h
 
     Requires a DataTorch account: run `datatorch login` (or set
     DATATORCH_API_KEY). Public projects stay browsable on the web without an
-    account, but file downloads are account-gated.
+    account, but file downloads are account-gated. A project you are not
+    part of also asks for a verified email: the link is sent when you pull,
+    and at a terminal the pull waits for you to open it.
     """
     parts = [p for p in path.split("/") if p]
     if len(parts) != 2:
@@ -92,6 +106,13 @@ def pull(path, dataset, version_name, out, workers, force, annotations_format, h
         counts[outcome] = counts.get(outcome, 0) + 1
         bar.set_postfix(counts, refresh=False)
 
+    def on_verify_waiting(sent: bool):
+        click.echo(f"{VERIFY_HEADLINE} {VERIFY_SENT if sent else VERIFY_NOT_SENT}")
+        click.echo("Waiting for you to open the link. Press Ctrl-C to stop.")
+
+    def on_verified():
+        click.echo(click.style("Email verified.", fg="green"))
+
     try:
         tally = pull_project(
             api_url,
@@ -106,6 +127,9 @@ def pull(path, dataset, version_name, out, workers, force, annotations_format, h
             annotations=annotations_format,
             on_start=on_start,
             on_file_done=on_file_done,
+            verify_wait_seconds=VERIFY_WAIT_SECONDS if sys.stdin.isatty() else 0,
+            on_verify_waiting=on_verify_waiting,
+            on_verified=on_verified,
         )
     except PullError as ex:
         if progress["bar"] is not None:
