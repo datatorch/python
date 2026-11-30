@@ -238,9 +238,12 @@ def test_step_survives_a_dropped_connection_and_reports_after_reconnect(caplog):
         assert complete[1]["input"]["renderedInput"] == {"seconds": 1}
         assert not any(c[0] == "complete" for c in first.calls)
 
-        # The finished task left the registries.
+        # The finished task left the registries. It leaves the task list
+        # in its done callback, which runs one loop tick after the task
+        # finishes, so wait for that too: a plain assert here failed
+        # whenever this test woke up inside that tick.
         await _until(lambda: not daemon.running_steps())
-        assert not any(t.done() for t in tasks)
+        await _until(lambda: not any(t.done() for t in tasks))
 
         # A cancel is a shutdown: the loop ends quietly.
         loop_task.cancel()

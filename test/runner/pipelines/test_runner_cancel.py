@@ -63,12 +63,26 @@ def test_monitor_cmd_kills_child_on_cancel():
 # only looked at the shell's own return code.
 
 
-def _gone(pid: int) -> bool:
-    try:
-        proc = psutil.Process(pid)
-        return proc.status() == psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return True
+def _gone(pid: int, within: float = 2.0) -> bool:
+    """True once `pid` has exited (or is a zombie its parent has yet to
+    collect), within `within` seconds.
+
+    A kill is delivered a moment after it is sent, and the runner's stop
+    returns once the signal is out and its own shell has exited, so the
+    process can still be listed for an instant after that. Asking only
+    once failed whenever the question landed inside that instant. A
+    process the stop missed would still be there after `within`: the
+    children in these tests sleep for 60 seconds."""
+    deadline = time.monotonic() + within
+    while True:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
 
 
 def _cancel_and_collect(command: str, pid_file: str, expected: int = 1):
