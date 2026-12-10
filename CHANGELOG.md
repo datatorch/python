@@ -3,6 +3,18 @@
 Notable changes to the `datatorch` python package (CLI, SDK and the runner
 daemon). Versions are the tags on this repository and the releases on PyPI.
 
+## 0.8.6 (2026-12-10)
+
+### Added
+
+- `datatorch pull --annotations yolosegmentation`: the server's second
+  YOLO format, which writes each polygon as an outline row
+  (`class x1 y1 x2 y2 ...`) where `yolo` writes one box per annotation.
+  The archive is saved as `annotations.yolo-seg.zip`, beside
+  `annotations.yolo.zip` and not over it. It needs a server that has the
+  format: against an older one the annotations step reports a failure
+  and the files still download.
+
 ## 0.8.5 (2026-11-29)
 
 ### Fixed
