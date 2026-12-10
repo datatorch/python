@@ -106,7 +106,10 @@ query PullGetAnnotations($datasetId: ID!, $versionId: ID, $format: ExportFormat!
 ANNOTATION_FILENAMES = {
     "COCO": "annotations.coco.json",
     "DataTorch": "annotations.datatorch.json",
+    # YOLO detection: one box per annotation.
     "YOLO": "annotations.yolo.zip",
+    # YOLO segmentation: the outline of each polygon.
+    "YOLOSegmentation": "annotations.yolo-seg.zip",
 }
 
 ANNOTATIONS_BUILD_TIMEOUT = 600  # seconds

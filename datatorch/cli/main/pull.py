@@ -6,6 +6,7 @@ from tqdm import tqdm
 from datatorch.core import BASE_URL_API, user_settings
 from datatorch.utils.url import normalize_api_url
 from datatorch.api.pull import (
+    ANNOTATION_FILENAMES,
     VERIFY_HEADLINE,
     VERIFY_NOT_SENT,
     VERIFY_SENT,
@@ -51,9 +52,10 @@ VERIFY_WAIT_SECONDS = 600
     is_flag=False,
     flag_value="COCO",
     default=None,
-    type=click.Choice(["COCO", "DataTorch", "YOLO"], case_sensitive=False),
+    type=click.Choice(list(ANNOTATION_FILENAMES), case_sensitive=False),
     help="Also download the annotations artifact (bare flag = COCO). "
-    "Saved as annotations.<format>.json (YOLO: .zip) next to the files.",
+    "Saved as annotations.<format>.json next to the files. YOLO (boxes) "
+    "and YOLOSegmentation (polygon outlines) are saved as a .zip.",
 )
 @click.option("--host", default=None, help="Url to a specific DataTorch instance.")
 def pull(path, dataset, version_name, out, workers, force, annotations_format, host):
